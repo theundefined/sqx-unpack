@@ -23,7 +23,8 @@ How extraction writes files:
 - Entry names cannot leave `OUTDIR`: `..`, absolute paths and drive letters are removed. Leading and trailing
   dots and spaces are stripped from every path component (`.profile` is written as `profile`).
 - An existing file is replaced only after the new data passed the size and CRC check; a failed entry leaves it
-  untouched. Read-only files are not replaced, and a symlink in the place of a file is replaced, not followed.
+  untouched. A file you may not write to is not replaced; replacing also needs write permission in its
+  directory. A symlink in the place of a file is replaced, not followed.
   Symlinked directories that already exist inside `OUTDIR` are followed.
 - If two entries of one archive map to the same file name, the later one gets a `~2`, `~3`... suffix.
 

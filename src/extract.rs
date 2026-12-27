@@ -3,7 +3,7 @@
 use crate::crc32::Crc32;
 use crate::header::Entry;
 use crate::ppmd;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -90,7 +90,7 @@ pub fn display_name(name: &str) -> String {
 /// Test (`dir == None`) or extract all entries.  Returns the number of failures.
 pub fn run(archive: &[u8], entries: &[Entry], dir: Option<&Path>) -> usize {
     let mut failures = 0;
-    let mut written = HashSet::new();
+    let mut written = HashMap::new();
     for e in entries {
         let res = match dir {
             None => unpack_entry(archive, e, std::io::sink()).map(|()| None),
@@ -122,16 +122,24 @@ fn path_key(p: &Path) -> String {
 }
 
 /// `rel` itself, or `rel~2`, `rel~3`... if an earlier entry of this run took it.
-fn unused_path(rel: &Path, written: &HashSet<String>) -> PathBuf {
-    let mut candidate = rel.to_path_buf();
-    let mut n = 1u32;
-    while written.contains(&path_key(&candidate)) {
+/// `written` maps the paths in use to the last suffix tried for them, so that an
+/// archive with thousands of equal names does not start from `~2` each time.
+fn unused_path(rel: &Path, written: &mut HashMap<String, u32>) -> PathBuf {
+    let key = path_key(rel);
+    let Some(&last) = written.get(&key) else {
+        return rel.to_path_buf();
+    };
+    let mut n = last;
+    loop {
         n += 1;
         let mut s = rel.as_os_str().to_os_string();
         s.push(format!("~{n}"));
-        candidate = PathBuf::from(s);
+        let candidate = PathBuf::from(s);
+        if !written.contains_key(&path_key(&candidate)) {
+            written.insert(key, n);
+            return candidate;
+        }
     }
-    candidate
 }
 
 /// Create a new, empty file in `dir` to decode into.
@@ -151,7 +159,7 @@ fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, File)> {
 /// the destination only after size and CRC have been verified, so a failure
 /// leaves an existing file untouched.  Returns the path used (relative to
 /// `dir`) if it had to differ from the entry's name.
-fn extract_one(archive: &[u8], e: &Entry, dir: &Path, written: &mut HashSet<String>) -> Result<Option<String>, String> {
+fn extract_one(archive: &[u8], e: &Entry, dir: &Path, written: &mut HashMap<String, u32>) -> Result<Option<String>, String> {
     let wanted = sanitize_name(&e.name).ok_or("unsafe or empty file name")?;
     let rel = unused_path(&wanted, written);
     let path = dir.join(&rel);
@@ -161,8 +169,9 @@ fn extract_one(archive: &[u8], e: &Entry, dir: &Path, written: &mut HashSet<Stri
     // Permissions of a regular file being replaced are kept; a symlink is
     // replaced itself, never written through.
     let old = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file()).map(|m| m.permissions());
-    if old.as_ref().is_some_and(|p| p.readonly()) {
-        return Err(format!("{}: existing file is read-only", display_name(&path.display().to_string())));
+    if old.is_some() {
+        // Replacing needs no write permission on the file itself; ask for it anyway.
+        OpenOptions::new().write(true).open(&path).map_err(show)?;
     }
     let (tmp, f) = create_temp(parent).map_err(show)?;
     let r = old
@@ -174,13 +183,29 @@ fn extract_one(archive: &[u8], e: &Entry, dir: &Path, written: &mut HashSet<Stri
         let _ = std::fs::remove_file(&tmp);
         return Err(msg);
     }
-    written.insert(path_key(&rel));
+    written.insert(path_key(&rel), 1);
     Ok((rel != wanted).then(|| rel.display().to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_equal_names_get_distinct_suffixes_quickly() {
+        // Would take minutes if the search started from `~2` for every entry.
+        const N: u32 = 100_000;
+        let mut written = HashMap::new();
+        written.insert(path_key(Path::new("a~3")), 1);
+        let mut last = PathBuf::new();
+        for _ in 0..N {
+            last = unused_path(Path::new("a"), &mut written);
+            assert!(written.insert(path_key(&last), 1).is_none() || last == Path::new("a"));
+        }
+        // `a`, then `a~2`, `a~4`... (`a~3` was taken by another entry)
+        assert_eq!(last, Path::new(&format!("a~{}", N + 1)));
+    }
+
 
     #[test]
     fn sanitize_blocks_traversal() {

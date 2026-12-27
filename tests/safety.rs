@@ -139,6 +139,23 @@ fn read_only_file_is_not_replaced() {
     assert_eq!(kept.unwrap(), b"old");
 }
 
+/// Some write bit is set, but not one that applies to the owner.
+#[cfg(unix)]
+#[test]
+fn file_the_user_cannot_write_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let out = Tmp::new("unwritable");
+    let p = out.write("hello.txt", b"old");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o464)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&p).is_ok() {
+        return; // root may write anything
+    }
+    let (code, stdout, _) = run("unwritable", "x", &archive(&[renamed("hello.txt", b"hello.txt")]), Some(&out.0));
+    assert_eq!(code, Some(1), "{stdout}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"old");
+    assert_eq!(out.files(), ["hello.txt"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn symlink_is_replaced_not_followed_and_mode_is_kept() {
