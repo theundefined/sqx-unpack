@@ -14,8 +14,18 @@ cargo install --git https://github.com/theundefined/sqx-unpack
 ```
 sqx l archive.spq              # list
 sqx t archive.spq              # test (length + CRC-32)
-sqx x archive.spq [OUTDIR]     # extract
+sqx x archive.spq [OUTDIR]     # extract (default: current directory)
 ```
+Exit status: `0` success, `1` a file failed (unsupported method, bad size or CRC, I/O error) or the archive is
+damaged, `2` wrong usage.
+
+How extraction writes files:
+- Entry names cannot leave `OUTDIR`: `..`, absolute paths and drive letters are removed. Leading and trailing
+  dots and spaces are stripped from every path component (`.profile` is written as `profile`).
+- An existing file is replaced only after the new data passed the size and CRC check; a failed entry leaves it
+  untouched. Read-only files are not replaced, and a symlink in the place of a file is replaced, not followed.
+  Symlinked directories that already exist inside `OUTDIR` are followed.
+- If two entries of one archive map to the same file name, the later one gets a `~2`, `~3`... suffix.
 
 ## Related projects
 - [Squeez-c](https://github.com/seb3773/Squeez-c) (MIT) is a broader C reimplementation of Squeez

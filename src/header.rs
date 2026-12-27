@@ -36,6 +36,12 @@ fn skip_ext(d: &[u8], mut p: usize, mut flags: u16) -> Option<usize> {
 }
 
 pub fn parse(d: &[u8]) -> Result<Vec<Entry>, String> {
+    parse_checked(d).map(|(entries, _)| entries)
+}
+
+/// Like [`parse`], but also reports damage after which the listing stopped
+/// (corrupt or truncated block), so that the returned entries may be incomplete.
+pub fn parse_checked(d: &[u8]) -> Result<(Vec<Entry>, Option<String>), String> {
     let sig = d
         .windows(5)
         .position(|w| w == b"-sqx-")
@@ -43,12 +49,16 @@ pub fn parse(d: &[u8]) -> Result<Vec<Entry>, String> {
     let mut pos = sig.checked_sub(7).ok_or("bad main header")?;
     pos += u16le(d, pos + 5).ok_or("truncated main header")? as usize;
     let mut out = Vec::new();
-    while pos + 7 <= d.len() {
+    // `pos` comes from size fields in the file and may point anywhere.
+    while d.len().saturating_sub(pos) >= 7 {
         let typ = d[pos + 2];
         let flags = u16le(d, pos + 3).unwrap();
         let hsz = u16le(d, pos + 5).unwrap() as usize;
-        if typ == b'X' || hsz < 7 {
-            break;
+        if typ == b'X' || hsz == 0 {
+            return Ok((out, None));
+        }
+        if hsz < 7 {
+            return Ok((out, Some(format!("corrupt block header at offset {pos}"))));
         }
         let after = skip_ext(d, pos + hsz, flags).ok_or("bad extension header chain")?;
         if typ == b'D' {
@@ -71,10 +81,12 @@ pub fn parse(d: &[u8]) -> Result<Vec<Entry>, String> {
                 usize: usize_,
                 data_offset: after,
             });
-            pos = after.checked_add(csize as usize).ok_or("size overflow")?;
+            pos = usize::try_from(csize).ok().and_then(|c| after.checked_add(c)).ok_or("size overflow")?;
         } else {
             pos = after;
         }
     }
-    Ok(out)
+    // No end block: fine if the last block ends exactly at the end of the file.
+    let damage = (pos != d.len()).then(|| "archive is truncated".to_string());
+    Ok((out, damage))
 }
